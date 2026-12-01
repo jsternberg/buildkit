@@ -7,7 +7,7 @@ import (
 )
 
 func TestAsyncUsage(t *testing.T) {
-	executor := newExecutor()
+	executor := NewExecutor()
 	executor.Start()
 
 	Spawn(executor, AsyncTask(0))

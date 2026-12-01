@@ -1,6 +1,8 @@
 package async
 
 import (
+	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 )
@@ -13,7 +15,7 @@ type Executor struct {
 	done     chan struct{}
 }
 
-func newExecutor() *Executor {
+func NewExecutor() *Executor {
 	return &Executor{
 		mu:    sync.NewCond(&sync.Mutex{}),
 		ready: make(map[future]struct{}),
@@ -46,10 +48,38 @@ func (e *Executor) Start() {
 	}()
 }
 
-func Spawn[V any](e *Executor, fut Future[V]) {
-	f := wrapFuture(fut)
+type valueOrError[V any] struct {
+	value V
+	err   error
+}
+
+type Result[V any] struct {
+	ch <-chan valueOrError[V]
+}
+
+func (r *Result[V]) Wait(ctx context.Context) (v V, _ error) {
+	select {
+	case <-ctx.Done():
+		return v, ctx.Err()
+	case v := <-r.ch:
+		return v.value, v.err
+	}
+}
+
+func Spawn[V any](e *Executor, fut Future[V]) Result[V] {
+	ch := make(chan valueOrError[V], 1)
+	res := Func(func(ctx Context) valueOrError[V] {
+		v, ok := Await(ctx, fut)
+		if !ok {
+			return valueOrError[V]{err: errors.New("no value returned")}
+		}
+		return valueOrError[V]{value: v}
+	})
+
+	f := wrapFuture(res)
 	e.inflight.Add(1)
 	e.unpark(f)
+	return Result[V]{ch: ch}
 }
 
 func (e *Executor) Wait() <-chan struct{} {

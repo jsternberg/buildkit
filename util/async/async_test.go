@@ -4,15 +4,25 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
 )
 
 func TestAsyncUsage(t *testing.T) {
 	executor := NewExecutor()
 	executor.Start()
 
-	Spawn(executor, AsyncTask(0))
-	Spawn(executor, AsyncTask(time.Second))
-	<-executor.Wait()
+	res1 := Spawn(executor, AsyncTask(0))
+	res2 := Spawn(executor, AsyncTask(time.Second))
+
+	_, err := res1.Wait()
+	assert.NoError(t, err)
+
+	_, err = res2.Wait()
+	assert.NoError(t, err)
+
+	err = executor.Shutdown(t.Context())
+	assert.NoError(t, err)
 }
 
 // when running an async task
@@ -24,8 +34,8 @@ func TestAsyncUsage(t *testing.T) {
 func AsyncTask(block time.Duration) Future[int] {
 	return Func(func(ctx Context) int {
 		fmt.Println("first part")
-		if _, ok := Await(ctx, Sleep(time.Second)); !ok {
-			return 0
+		if _, err := Await(ctx, Sleep(time.Second)); err != nil {
+			return 1
 		}
 		fmt.Println("second part")
 		time.Sleep(block)

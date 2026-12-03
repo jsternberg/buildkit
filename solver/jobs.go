@@ -12,6 +12,7 @@ import (
 	"github.com/moby/buildkit/session"
 	"github.com/moby/buildkit/solver/errdefs"
 	"github.com/moby/buildkit/solver/llbsolver/compat"
+	"github.com/moby/buildkit/util/async"
 	"github.com/moby/buildkit/util/bklog"
 	"github.com/moby/buildkit/util/bkmaps"
 	"github.com/moby/buildkit/util/flightcontrol"
@@ -46,6 +47,7 @@ type Solver struct {
 
 	updateCond *sync.Cond
 	s          *scheduler
+	e          *async.Executor
 	index      *edgeIndex
 }
 
@@ -469,6 +471,8 @@ func NewSolver(opts SolverOpt) *Solver {
 		index:   newEdgeIndex(),
 	}
 	jl.s = newScheduler(jl)
+	jl.e = async.NewExecutor()
+	jl.e.Start()
 	jl.updateCond = sync.NewCond(jl.mu.RLocker())
 	return jl
 }
@@ -580,6 +584,7 @@ func (jl *Solver) subBuild(ctx context.Context, e Edge, parent Vertex) (CachedRe
 
 func (jl *Solver) Close() {
 	jl.s.Stop()
+	jl.e.Shutdown(context.TODO())
 }
 
 func (jl *Solver) load(ctx context.Context, v, parent Vertex, j *Job) (Vertex, error) {
@@ -866,7 +871,9 @@ func (j *Job) Build(ctx context.Context, e Edge) (CachedResultWithProvenance, er
 	}
 	e.Vertex = v
 
-	res, err := j.list.s.build(ctx, e)
+	fut := j.list.s.asyncBuild(ctx, e)
+	res, err := async.Spawn(j.list.e, fut).Wait()
+	// res, err := j.list.s.build(ctx, e)
 	if err != nil {
 		return nil, err
 	}

@@ -4,8 +4,10 @@ import (
 	"context"
 	"sync"
 
+	"github.com/containerd/log"
 	"github.com/moby/buildkit/errdefs"
 	"github.com/moby/buildkit/solver/internal/pipe"
+	"github.com/moby/buildkit/util/async"
 	"github.com/moby/buildkit/util/cond"
 	"github.com/pkg/errors"
 )
@@ -204,6 +206,50 @@ func (s *scheduler) signal(e *edge) {
 		s.cond.Signal()
 	}
 	s.muQ.Unlock()
+}
+
+func (s *scheduler) asyncBuild(pctx context.Context, edge Edge) async.Future[CachedResult] {
+	log.G(context.TODO()).Infof("created future for edge=%v", edge)
+	return async.FallibleFunc(func(ctx async.Context) (CachedResult, error) {
+		log.G(context.TODO()).Infof("starting async build for edge=%v", edge)
+
+		s.mu.Lock()
+		e := s.ef.getEdge(edge)
+		if e == nil {
+			s.mu.Unlock()
+			return nil, errors.Errorf("invalid request %v for build", edge)
+		}
+
+		fut, send, cancel := async.Channel[CachedResult]()
+
+		log.G(context.TODO()).Infof("creating pipe for edge=%v", edge)
+		p := s.newPipe(e, nil, pipeRequest{Payload: &edgeRequest{desiredState: edgeStatusComplete}})
+		p.OnSendCompletion = func() {
+			p.Receiver.Receive()
+			log.G(context.TODO()).Infof("pipe send completed, edge=%v, completed=%v", edge, p.Receiver.Status().Completed)
+			if !p.Receiver.Status().Completed {
+				return
+			}
+
+			if err := p.Receiver.Status().Err; err != nil {
+				cancel(err)
+				return
+			}
+			res := p.Receiver.Status().Value.(*edgeState).result
+			send(res.CloneCachedResult())
+		}
+		s.mu.Unlock()
+
+		go func() {
+			<-pctx.Done()
+			p.Receiver.Cancel()
+		}()
+
+		log.G(context.TODO()).Infof("waiting for future, edge=%v", edge)
+		res, err := async.Await(ctx, fut)
+		log.G(context.TODO()).Infof("future returned, edge=%v, err=%v", edge, err)
+		return res, err
+	})
 }
 
 // build evaluates edge into a result
